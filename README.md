@@ -16,7 +16,7 @@ cd whisper.cpp
 make # For Unix-like systems; Windows usage TBD
 ```
 3) Download a Whisper model.
-   - `bash ./models/download-ggml-model.sh base`
+   - `bash ./download-ggml-model.sh base`
    - You can swap in `tiny`, `small`, or `medium` for `base`, depending on your preferences.
   
 ### Downloading FFmpeg
