@@ -1,0 +1,2 @@
+    // The whisper command is: <path>/<to>/blcap/whisper.cpp/build/bin/whisper-cli -m <path>/<to>/blcap/whisper-cpp/models/ggml-base.en.bin -f
+
