@@ -1,35 +1,88 @@
 #pragma once
 
 #include <cstdarg>
+#include <filesystem>
 #include <fstream>
-#include <unordered_set>
+#include <string>
+#include <vector>
 #include "mystl.hpp"
 #include "os.hpp"
 
 using str_arg = const std::string&;
 
-enum class Flag 
+struct CliOptions
 {
-    BURN,
-    SRT_ONLY,
-    SOFT,
-    COMBINE,
-    INVALID,
+    std::filesystem::path video_path;
+    std::filesystem::path combine_srt_path;
+    std::filesystem::path output_path;
+    std::string model_spec;
+    std::string whisper_bin_spec;
+    bool burn = false;
+    bool srt_only = false;
+    bool combine = false;
+    bool check_only = false;
+    bool show_help = false;
 };
 
-std::string format_str(const std::string text, ...);
-std::string get_output_name(str_arg input_file);
-int transcribe_audio(str_arg audioFile, str_arg transcriptFile);
-std::string read_file(str_arg filename);
-void write_file(str_arg filename, str_arg text);
+struct ResolvedToolchain
+{
+    std::filesystem::path ffmpeg_bin;
+    std::filesystem::path whisper_bin;
+    std::filesystem::path model_path;
+};
+
+struct TempWorkspace
+{
+    std::filesystem::path dir;
+    explicit TempWorkspace();
+    ~TempWorkspace();
+    TempWorkspace(const TempWorkspace&) = delete;
+    TempWorkspace& operator=(const TempWorkspace&) = delete;
+};
+
+void print_usage(std::ostream& out);
+bool parse_cli(int argc, char** argv, CliOptions& opts, std::string& err_msg);
+
+std::vector<std::filesystem::path> get_candidate_roots();
+std::filesystem::path resolve_whisper_bin(const std::string& explicit_spec);
+std::filesystem::path resolve_model_path(const std::string& explicit_spec);
+bool verify_toolchain(const CliOptions& opts, bool need_whisper, ResolvedToolchain& out, std::string& err_msg);
+
+std::filesystem::path default_video_output_path(const std::filesystem::path& input_video);
+std::string escape_ffmpeg_filter_path(const std::filesystem::path& path);
+
+std::vector<std::string> build_extraction_args(
+    const std::filesystem::path& ffmpeg_bin,
+    const std::filesystem::path& video_path,
+    const std::filesystem::path& wav_path
+);
+
+std::vector<std::string> build_whisper_args(
+    const std::filesystem::path& whisper_bin,
+    const std::filesystem::path& model_path,
+    const std::filesystem::path& wav_path,
+    const std::filesystem::path& output_prefix
+);
+
+std::vector<std::string> build_soft_caption_args(
+    const std::filesystem::path& ffmpeg_bin,
+    const std::filesystem::path& video_path,
+    const std::filesystem::path& srt_path,
+    const std::filesystem::path& output_video
+);
+
+std::vector<std::string> build_burn_caption_args(
+    const std::filesystem::path& ffmpeg_bin,
+    const std::filesystem::path& video_path,
+    const std::filesystem::path& srt_path,
+    const std::filesystem::path& output_video,
+    bool use_macos_hwaccel
+);
+
+std::string format_str(const char* fmt, ...);
+std::string read_file(const std::filesystem::path& filename);
+void write_file(const std::filesystem::path& filename, str_arg text);
 std::string get_transcription(str_arg output);
-my::string convert_line(const my::string& line, size_t current);
 std::string transcription_to_srt(str_arg transcript);
-std::string get_caption_cmd(int argc, char** argv, str_arg hw_encoder, str_arg filename, str_arg encoding_flag, str_arg transcript_path);
-std::string construct_burn_cmd(str_arg hw_encoder, str_arg filename, str_arg encoding_flag, str_arg transcript_path);
-std::string get_flag(const char* arg);
-std::string get_extraction_cmd(str_arg hw_encoder, str_arg filename, str_arg encoding_flag, str_arg output);
-std::pair<int, std::string> remove_temp_file(str_arg filepath);
-std::string get_transcript_path(int argc, char** argv);
+bool has_non_whitespace(str_arg text);
 void log_err_and_exit(str_arg text, str_arg err_message);
-std::unordered_set<Flag> parse_flags(int argc, char** argv);

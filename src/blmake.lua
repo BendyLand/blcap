@@ -6,40 +6,32 @@
 
 Full_build = {
     compiler = "g++",           -- The compiler to be used (e.g., "gcc", "clang")
-    files = {"main.cpp", "os.cpp", "utils.cpp"}, -- A list of source files to compile (e.g., "main.cpp", "utils.cpp")
+    files = {"main.cpp", "os.cpp", "utils.cpp"}, -- A list of source files to compile
     include_dirs = {},       -- Directories for include files
     preproc_opts = {},       -- Preprocessor options (e.g., macros, include paths)
     linker_opts = {},        -- Paths to check for included dependencies
     dependencies = {},       -- Libraries to link against, e.g. {"lib1", "lib2"}
     framework_paths = {},    -- Paths to check for required frameworks (MacOS only).
     frameworks = {},         -- Framework names to include (MacOS only).
-    output = "main",             -- Output file name (optional, defaults to a.out)
-    optimization = "",       -- Optimization level (e.g., "-O2", "-Os")
+    output = "blcap",        -- Output binary name
+    optimization = "-O2",    -- Optimization level (e.g., "-O2", "-Os")
     debugging = false,       -- A BOOLEAN value indicating whether to include debug info ("-g")
-    warnings = {},           -- Warning levels and options (e.g., "all", "error")
+    warnings = {"-Wall", "-Wextra"}, -- Warning levels and options
     platform_opts = {},      -- Platform-specific options (e.g., architecture flags)
     profiling = "",          -- Profiling options (e.g., "-pg")
     lto = "",                -- Link-time optimization (e.g., "-flto")
-    lang_exts = {"-std=c++20"},          -- Language standard and extensions (e.g., "-std=c++11", "-fno-exceptions")
-    build_type = "Debug",         -- "Debug" or "Release"
+    lang_exts = {"-std=c++20"}, -- Language standard and extensions
+    build_type = "Release",  -- "Debug" or "Release"
     env_vars = {},           -- e.g., {CC = "gcc", CXX = "g++"}
     src_dir = "",            -- Source directory
-    out_dir = "build",            -- Output directory
+    out_dir = "../build",    -- Output directory
     hooks = {},              -- e.g., {pre_build = "scripts/pre_build.sh"}
     custom_flags = {},       -- e.g., {"-fno-stack-protector"}
     tests = {},              -- e.g., {"test_suite1", "test_suite2"}
     documentation = "",      -- Directory or command for generating docs
     project_metadata = {     -- Optional: project name, version, author
         name = "blcap",
-        version = "0.0.1",
+        version = "0.1.0",
         author = "BendyLand",
     }
 }
-
--- Customize behavior below!
--- For example:
---[[
-if Full_build.build_type == "Debug" then
-    Full_build.optimization = "-O0"
-end
-]]

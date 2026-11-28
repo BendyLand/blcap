@@ -1,98 +1,107 @@
-# Bland Caption Tool
+# Bland Caption Tool (`blcap`)
 
-A simple CLI tool to automatically add captions to videos!
+A fast CLI tool that automatically transcribes video audio with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and embeds or burns captions using FFmpeg.
 
-## Installation
+## Quick Setup (One-Time)
 
-This project has two major dependencies: whisper.cpp and FFmpeg. The steps to download both are below:
+Clone the repository and run the setup script. Passing `--install-deps` will automatically install system packages (`ffmpeg`, `cmake`, compiler toolchain) via `apt`, `dnf`, `pacman`, or Homebrew before building `whisper.cpp`, downloading the default `base` Whisper model, compiling `blcap`, and linking it into `~/.local/bin`:
 
-### Downloading Whisper
-
-1) In the root directory of this project (blcap), clone the repository for `whisper.cpp`:
-   - `git clone https://github.com/ggerganov/whisper.cpp.git`
-2) Build whisper.
 ```bash
-cd whisper.cpp
-make # For Unix-like systems; Windows usage TBD
+git clone https://github.com/BendyLand/blcap.git
+cd blcap
+./setup.sh --install-deps
 ```
-3) Download a Whisper model.
-   - `bash ./download-ggml-model.sh base`
-   - You can swap in `tiny`, `small`, or `medium` for `base`, depending on your preferences.
-  
-### Downloading FFmpeg
 
-1) Install FFmpeg via your system's package manager.
+Ensure `~/.local/bin` is on your `PATH` (if it isn't already):
+
 ```bash
-# macOS
-brew install ffmpeg
+export PATH="$HOME/.local/bin:$PATH"
 ```
+
+Verify everything is ready at any time with:
+
 ```bash
-# Linux
-# Debian
-sudo apt update
-sudo apt install ffmpeg
-# Arch
-sudo pacman -S ffmpeg
+blcap --check
+```
+
+---
+
+## Manual Setup Commands (Step-by-Step)
+
+If you prefer running each setup step explicitly instead of `./setup.sh --install-deps`:
+
+### 1. Install System Dependencies (`ffmpeg`, `cmake`, C++20 compiler)
+
+```bash
+# Ubuntu / Debian / Pop!_OS
+sudo apt-get update && sudo apt-get install -y build-essential cmake git curl ffmpeg
+
+# Arch Linux
+sudo pacman -S --needed base-devel cmake git curl ffmpeg
+
 # Fedora
-sudo dnf install ffmpeg
+sudo dnf install -y gcc-c++ make cmake git curl ffmpeg
+
+# macOS (Homebrew)
+brew install cmake git curl ffmpeg
 ```
-```bash
-# Windows
-choco install ffmpeg
-```
-2) Verify installation.
-   - `ffmpeg -version`
-   - If it is still not found, manually add FFmpeg to your system's PATH.
 
-## Usage 
-
-The default usage of this tool takes the name of a video file as an argument. It generates a subtitle file and embeds soft captions into the video using FFmpeg.
-
-**IMPORTANT:** Before running the binary, there are two variables in the main file that must be filled in with the absolute paths to the whisper binary and the expected transcript path. There are comments in the `run` function of `main.cpp` that point them out. I hide the paths in text files, but you may simply hardcode the paths you need.
+### 2. Build `whisper.cpp`, Download a Model, and Build `blcap`
 
 ```bash
-# Default behavior:
-blcap example.mp4
-# Outputs: example_w_captions.mp4
-# example_w_captions.mp4 will have soft subtitles, which can be turned on and off in most players. 
+# Clone & build whisper.cpp, download the 'base' model, and compile blcap:
+make setup
+
+# (Optional) Symlink blcap into ~/.local/bin (or pass PREFIX=/usr/local with sudo):
+make install
+
+# (Optional) Download additional models (tiny, base.en, small, medium, large-v3-turbo):
+./download-ggml-model.sh small.en
 ```
 
-There are various flags which change the behavior of the tool. The following options are available:
+---
 
- - `--srt-only`: This will generate a file called 'transcript.srt' which contains the written transcript of the video along with the timestamps. 
-   - This file can be manually edited just as any other text file.
- - `--burn`: This will burn the captions directly into the video instead of embedding soft captions. 
-   - This is much more computationally expensive, but will result in permanent captions that can be viewed on any player.
-   - Hardware acceleration is available on macOS, which greatly increases efficiency.
- - `--combine <srt_file>`: This flag will attempt to read an existing srt file rather than transcribe one fresh from the video. The rest of the behavior remains the same.
-   - This is useful if you want to generate captions in advance, correct any inaccuracies manually, then apply the corrected captions. 
-   - This flag can also be combined with `--burn` for permanent captions.
+## Usage
+
+`blcap` automatically locates `ffmpeg`, `whisper-cli`, and your downloaded models regardless of your current working directory—no manual path configuration or helper text files needed.
+
+```bash
+blcap <video_file> [options]
+```
+
+### Options
+
+| Option | Description |
+| --- | --- |
+| *(default)* | Transcribes audio and embeds toggleable soft subtitles into `<video>_w_captions.mp4`. |
+| `--burn`, `-b` | Burns permanent captions directly into the video frames (uses VideoToolbox hardware acceleration on macOS with automatic software fallback). |
+| `--srt-only` | Writes the generated subtitle file to `transcript.srt` (or the path given by `-o`) without encoding a new video. |
+| `--combine <srt>`, `-c <srt>` | Skips Whisper transcription and applies an existing `.srt` file (great for manually editing `transcript.srt` first). |
+| `-o <path>`, `--output <path>` | Custom output path for the captioned video or `.srt` file. |
+| `-m <model>`, `--model <model>` | Select a specific Whisper model name (e.g. `tiny`, `base.en`, `small`) or path to a `.bin` file. |
+| `--whisper-bin <path>` | Override the path to the `whisper-cli` binary. |
+| `--check` | Verify that `ffmpeg`, `whisper-cli`, and a Whisper model are all installed and detected. |
+| `-h`, `--help` | Show usage help and examples. |
+
+---
 
 ## Examples
 
 ```bash
+# 1. Embed soft (toggleable) captions:
 blcap example.mp4
-# Outputs: example_w_captions.mp4
-# example_w_captions.mp4 will have soft subtitles, which can be turned on and off in most players. 
-```
-```bash
+# -> Outputs: example_w_captions.mp4
+
+# 2. Burn permanent captions into the video:
 blcap example.mp4 --burn
-# Outputs: example_w_captions.mp4
-# example_w_captions.mp4 will have permanent captions, as if they were pre-rendered into the video.
-```
-```bash
+# -> Outputs: example_w_captions.mp4
+
+# 3. Generate an SRT file, edit typos manually, then burn the edited captions:
 blcap example.mp4 --srt-only
-# Outputs: transcript.srt
-# transcript.srt is a text file; it contains a transcript of the video in srt format.
-# Note: No new video is created with this option!
-```
-```bash
-blcap example.mp4 --combine transcript.srt
-# Outputs: example_w_captions.mp4
-# example_w_captions.mp4 will have the same soft captions as the default, but with the contents of transcript.srt.
-```
-```bash
+$EDITOR transcript.srt
 blcap example.mp4 --combine transcript.srt --burn
-# Outputs: example_w_captions.mp4
-# example_w_captions.mp4 will have the same burned in captions as the --burn option, but with the contents of transcript.srt.
+# -> Outputs: example_w_captions.mp4 (and preserves your transcript.srt!)
+
+# 4. Use a specific model and custom output path:
+blcap ~/Videos/lecture.mp4 --model small.en -o ~/Videos/lecture_captioned.mp4
 ```

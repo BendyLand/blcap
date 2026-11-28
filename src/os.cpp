@@ -1,128 +1,258 @@
 #include "os.hpp"
 
+#include <cstdlib>
+#include <system_error>
+
+namespace fs = std::filesystem;
+
 std::string OS::detect_os()
 {
-    std::string result;
-    #if defined(OS_WINDOWS)
-        result = "Windows";
-    #elif defined(OS_MACOS)
-        result = "MacOS";
-    #elif defined(OS_LINUX)
-        result = "Linux";
-    #elif defined(OS_UNIX)
-        result = "Unix";
-    #elif defined(OS_FREEBSD)
-        result = "FreeBSD";
-    #else
-        result = "Unknown";
-    #endif
-    return result;
+#if defined(OS_WINDOWS)
+    return "Windows";
+#elif defined(OS_MACOS)
+    return "macOS";
+#elif defined(OS_LINUX)
+    return "Linux";
+#elif defined(OS_FREEBSD)
+    return "FreeBSD";
+#elif defined(OS_UNIX)
+    return "Unix";
+#else
+    return "Unknown";
+#endif
 }
 
-#if OS_UNIX_LIKE_DEFINED
-std::pair<int, std::string> OS::run_command_unix(const std::vector<std::string>& args)
+std::string OS::get_env(const char* name)
 {
-    // Convert std::vector<std::string> to an array of char* required by execvp
-    std::vector<char*> cargs;
-    for (const std::string& arg : args) {
-        cargs.push_back(strdup(arg.c_str()));
+    const char* val = std::getenv(name);
+    return val ? std::string(val) : std::string();
+}
+
+unsigned long OS::current_pid()
+{
+#if defined(OS_WINDOWS)
+    return static_cast<unsigned long>(GetCurrentProcessId());
+#else
+    return static_cast<unsigned long>(getpid());
+#endif
+}
+
+fs::path OS::executable_path()
+{
+    std::error_code ec;
+#if defined(OS_LINUX)
+    char buf[4096];
+    ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (len > 0) {
+        buf[len] = '\0';
+        fs::path p = fs::weakly_canonical(fs::path(buf), ec);
+        return ec ? fs::path(buf) : p;
     }
-    cargs.push_back(nullptr);  // execvp expects a null-terminated array
-    int pipefd[2];  // Pipe for capturing output
+#elif defined(OS_MACOS)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    if (size > 0) {
+        std::vector<char> buf(size);
+        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
+            fs::path p = fs::weakly_canonical(fs::path(buf.data()), ec);
+            return ec ? fs::path(buf.data()) : p;
+        }
+    }
+#elif defined(OS_FREEBSD)
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1};
+    char buf[4096];
+    size_t cb = sizeof(buf);
+    if (sysctl(mib, 4, buf, &cb, nullptr, 0) == 0 && cb > 0) {
+        fs::path p = fs::weakly_canonical(fs::path(buf), ec);
+        return ec ? fs::path(buf) : p;
+    }
+#elif defined(OS_WINDOWS)
+    char buf[MAX_PATH];
+    DWORD len = GetModuleFileNameA(NULL, buf, MAX_PATH);
+    if (len > 0 && len < MAX_PATH) {
+        fs::path p = fs::weakly_canonical(fs::path(buf), ec);
+        return ec ? fs::path(buf) : p;
+    }
+#endif
+    return {};
+}
+
+bool OS::is_executable(const fs::path& path)
+{
+    std::error_code ec;
+    if (!fs::exists(path, ec) || fs::is_directory(path, ec)) {
+        return false;
+    }
+#if defined(OS_UNIX_LIKE)
+    return access(path.c_str(), X_OK) == 0;
+#else
+    return true;
+#endif
+}
+
+fs::path OS::find_in_path(const std::string& binary_name)
+{
+    if (binary_name.empty()) return {};
+
+    // If binary_name already contains a path separator, check directly.
+    fs::path direct(binary_name);
+    if (direct.has_parent_path()) {
+        if (is_executable(direct)) return direct;
+#if defined(OS_WINDOWS)
+        if (direct.extension().empty()) {
+            fs::path with_exe = direct;
+            with_exe += ".exe";
+            if (is_executable(with_exe)) return with_exe;
+        }
+#endif
+        return {};
+    }
+
+    std::string path_env = get_env("PATH");
+    if (path_env.empty()) return {};
+
+#if defined(OS_WINDOWS)
+    const char sep = ';';
+#else
+    const char sep = ':';
+#endif
+
+    for (const std::string& dir : split(path_env, sep)) {
+        if (dir.empty()) continue;
+        fs::path candidate = fs::path(dir) / binary_name;
+        if (is_executable(candidate)) return candidate;
+#if defined(OS_WINDOWS)
+        if (candidate.extension().empty()) {
+            fs::path with_exe = candidate;
+            with_exe += ".exe";
+            if (is_executable(with_exe)) return with_exe;
+        }
+#endif
+    }
+    return {};
+}
+
+#if defined(OS_UNIX_LIKE)
+std::pair<int, std::string> OS::run_process_unix(const std::vector<std::string>& args)
+{
+    if (args.empty()) {
+        return {-1, "Empty command"};
+    }
+
+    int pipefd[2];
     if (pipe(pipefd) == -1) {
-        perror("pipe failed");
-        return {-1, ""};
+        return {-1, "Failed to create pipe"};
     }
-    pid_t pid = fork();  // Fork the current process
+
+    pid_t pid = fork();
     if (pid == -1) {
-        // Error occurred during fork
-        perror("fork failed");
-        return {-1, ""};
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return {-1, "Failed to fork child process"};
     }
-    else if (pid == 0) {
-        // Child process: redirect stdout to the pipe
-        close(pipefd[0]);  // Close unused read end
-        dup2(pipefd[1], STDOUT_FILENO);  // Redirect stdout to pipe write end
-        dup2(pipefd[1], STDERR_FILENO);  // Optionally redirect stderr to pipe write end
-        close(pipefd[1]);  // Close original write end after duplication
 
-		std::string full_command;
-		for (const auto& arg : args) {
-			if (!full_command.empty()) full_command += " ";
-			full_command += arg;
-		}
-		const char* bash_args[] = {"/bin/bash", "-c", full_command.c_str(), nullptr};
-		execvp(bash_args[0], const_cast<char* const*>(bash_args));
+    if (pid == 0) {
+        close(pipefd[0]);
+        dup2(pipefd[1], STDOUT_FILENO);
+        dup2(pipefd[1], STDERR_FILENO);
+        close(pipefd[1]);
 
-        // execvp only returns if an error occurred
+        std::vector<char*> argv;
+        argv.reserve(args.size() + 1);
+        for (const std::string& a : args) {
+            argv.push_back(const_cast<char*>(a.c_str()));
+        }
+        argv.push_back(nullptr);
+
+        execvp(argv[0], argv.data());
         perror("execvp failed");
-        exit(EXIT_FAILURE);
+        _exit(127);
     }
-    else {
-        // Parent process
-        close(pipefd[1]);  // Close unused write end
-        // Read output from the pipe
-        std::string output;
-        char buffer[128];
-        ssize_t bytesRead;
-        while ((bytesRead = read(pipefd[0], buffer, sizeof(buffer) - 1)) > 0) {
-            buffer[bytesRead] = '\0';
-            output += buffer;
-        }
-        close(pipefd[0]);  // Close read end when done
-        // Wait for the child process to finish
-        int status;
-        waitpid(pid, &status, 0);  // Wait for the child process to terminate
-        // Free allocated memory for cargs
-        for (char* carg : cargs) {
-            free(carg);
-        }
-        // Return child's exit status and captured output
-        if (WIFEXITED(status)) {
-            return {WEXITSTATUS(status), output};  // Return exit code and output
-        }
-        else {
-            return {-1, output};  // Child did not exit normally, return -1 with captured output
-        }
+
+    close(pipefd[1]);
+    std::string output;
+    char buffer[4096];
+    ssize_t bytes_read;
+    while ((bytes_read = read(pipefd[0], buffer, sizeof(buffer))) > 0) {
+        output.append(buffer, static_cast<size_t>(bytes_read));
     }
+    close(pipefd[0]);
+
+    int status = 0;
+    waitpid(pid, &status, 0);
+    if (WIFEXITED(status)) {
+        return {WEXITSTATUS(status), output};
+    }
+    return {-1, output};
 }
-#elif OS_WINDOWS_DEFINED || !OS_UNIX_LIKE_DEFINED
-std::pair<int, std::string> OS::run_command_windows(const std::string& command)
+#elif defined(OS_WINDOWS)
+std::string OS::quote_windows_arg(const std::string& arg)
 {
+    if (!arg.empty() && arg.find_first_of(" \t\n\v\"") == std::string::npos) {
+        return arg;
+    }
+    std::string quoted = "\"";
+    for (size_t i = 0; ; ++i) {
+        size_t num_backslashes = 0;
+        while (i < arg.size() && arg[i] == '\\') {
+            ++i;
+            ++num_backslashes;
+        }
+        if (i == arg.size()) {
+            quoted.append(num_backslashes * 2, '\\');
+            break;
+        } else if (arg[i] == '"') {
+            quoted.append(num_backslashes * 2 + 1, '\\');
+            quoted.push_back('"');
+        } else {
+            quoted.append(num_backslashes, '\\');
+            quoted.push_back(arg[i]);
+        }
+    }
+    quoted.push_back('"');
+    return quoted;
+}
+
+std::pair<int, std::string> OS::run_process_windows(const std::vector<std::string>& args)
+{
+    if (args.empty()) {
+        return {-1, "Empty command"};
+    }
+
     PROCESS_INFORMATION processInfo = {};
-    STARTUPINFO startupInfo = { sizeof(STARTUPINFO) };
-    SECURITY_ATTRIBUTES securityAttrs = { sizeof(SECURITY_ATTRIBUTES), NULL, TRUE };
+    STARTUPINFOA startupInfo = {};
+    startupInfo.cb = sizeof(STARTUPINFOA);
+    SECURITY_ATTRIBUTES securityAttrs = {sizeof(SECURITY_ATTRIBUTES), NULL, TRUE};
     HANDLE hRead = NULL, hWrite = NULL;
 
-    // Create pipe for capturing output
     if (!CreatePipe(&hRead, &hWrite, &securityAttrs, 0)) {
         return {-1, "Failed to create pipe"};
     }
+    SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
 
     startupInfo.hStdOutput = hWrite;
     startupInfo.hStdError = hWrite;
     startupInfo.dwFlags |= STARTF_USESTDHANDLES;
 
-    // Use cmd.exe to execute the command
-    std::string fullCommand = "cmd.exe /C " + command;
+    std::string commandLine;
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (i > 0) commandLine += ' ';
+        commandLine += quote_windows_arg(args[i]);
+    }
+    std::vector<char> cmdBuf(commandLine.begin(), commandLine.end());
+    cmdBuf.push_back('\0');
 
-    // Create a modifiable command string
-    char commandBuffer[2048];
-    strncpy(commandBuffer, fullCommand.c_str(), sizeof(commandBuffer) - 1);
-    commandBuffer[sizeof(commandBuffer) - 1] = '\0';
-
-    // Execute command
-    if (!CreateProcess(
-            NULL,               // Application name
-            commandBuffer,      // Command line
-            NULL,               // Process security attributes
-            NULL,               // Thread security attributes
-            TRUE,               // Inherit handles
-            0,                  // Creation flags
-            NULL,               // Environment
-            NULL,               // Current directory
-            &startupInfo,       // Startup info
-            &processInfo))      // Process info
+    if (!CreateProcessA(
+            NULL,
+            cmdBuf.data(),
+            NULL,
+            NULL,
+            TRUE,
+            0,
+            NULL,
+            NULL,
+            &startupInfo,
+            &processInfo))
     {
         CloseHandle(hRead);
         CloseHandle(hWrite);
@@ -130,28 +260,24 @@ std::pair<int, std::string> OS::run_command_windows(const std::string& command)
         return {-1, "Failed to create process. Error code: " + std::to_string(error)};
     }
 
-    // Close the write end of the pipe in the parent process
     CloseHandle(hWrite);
 
-    // Wait for the process to complete and read the output
-    WaitForSingleObject(processInfo.hProcess, INFINITE);
-
-    char buffer[128];
+    // Drain output pipe before waiting so child cannot block on a full pipe buffer.
+    char buffer[4096];
     std::string output;
-    DWORD bytesRead;
-    while (ReadFile(hRead, buffer, sizeof(buffer) - 1, &bytesRead, NULL) && bytesRead > 0) {
-        buffer[bytesRead] = '\0'; // Null-terminate
-        output += buffer;
+    DWORD bytesRead = 0;
+    while (ReadFile(hRead, buffer, sizeof(buffer), &bytesRead, NULL) && bytesRead > 0) {
+        output.append(buffer, static_cast<size_t>(bytesRead));
     }
     CloseHandle(hRead);
 
-    // Get the exit code of the process
+    WaitForSingleObject(processInfo.hProcess, INFINITE);
+
     DWORD exitCode = 0;
     if (!GetExitCodeProcess(processInfo.hProcess, &exitCode)) {
-        exitCode = -1; // Error retrieving exit code
+        exitCode = static_cast<DWORD>(-1);
     }
 
-    // Clean up handles
     CloseHandle(processInfo.hProcess);
     CloseHandle(processInfo.hThread);
 
@@ -159,47 +285,32 @@ std::pair<int, std::string> OS::run_command_windows(const std::string& command)
 }
 #endif
 
-std::pair<int, std::string> OS::run_command(std::string& arg)
+std::pair<int, std::string> OS::run_process(const std::vector<std::string>& args)
 {
-    std::pair<int, std::string> result;
-    std::vector<std::string> args = split_preserve_quotes(arg, ' ');
-    #if defined(OS_UNIX_LIKE)
-        result = OS::run_command_unix(args);
-    #else
-        result = OS::run_command_windows(arg);
-    #endif
-    return result;
+#if defined(OS_UNIX_LIKE)
+    return run_process_unix(args);
+#elif defined(OS_WINDOWS)
+    return run_process_windows(args);
+#else
+    (void)args;
+    return {-1, "Unsupported operating system"};
+#endif
 }
 
-std::vector<std::string> split(std::string str, char delim)
+std::pair<int, std::string> OS::run_command(const std::string& cmd)
 {
-    std::vector<std::string> result;
-    std::string temp = "";
-    for (char c : str) {
-        if (c == delim) {
-            result.emplace_back(temp);
-            temp = "";
-            continue;
-        }
-        temp += c;
-    }
-    if (temp.size() > 0) result.emplace_back(temp);
-    return result;
+    std::vector<std::string> args = split_preserve_quotes(cmd, ' ');
+    return run_process(args);
 }
 
-std::vector<std::string> split_preserve_quotes(std::string str, char delim)
+std::vector<std::string> split(const std::string& str, char delim)
 {
     std::vector<std::string> result;
     std::string temp;
-    bool inside_quotes = false;
-
     for (char c : str) {
-        if (c == '\"') {
-            inside_quotes = !inside_quotes;  // Toggle quote state
-        }
-        else if (c == delim && !inside_quotes) {
+        if (c == delim) {
             result.emplace_back(temp);
-            temp = "";
+            temp.clear();
             continue;
         }
         temp += c;
@@ -208,3 +319,30 @@ std::vector<std::string> split_preserve_quotes(std::string str, char delim)
     return result;
 }
 
+std::vector<std::string> split_preserve_quotes(const std::string& str, char delim)
+{
+    std::vector<std::string> result;
+    std::string temp;
+    char active_quote = '\0';
+
+    for (char c : str) {
+        if ((c == '"' || c == '\'') && active_quote == '\0') {
+            active_quote = c;
+            continue;
+        }
+        if (c == active_quote) {
+            active_quote = '\0';
+            continue;
+        }
+        if (c == delim && active_quote == '\0') {
+            if (!temp.empty()) {
+                result.emplace_back(temp);
+                temp.clear();
+            }
+            continue;
+        }
+        temp += c;
+    }
+    if (!temp.empty()) result.emplace_back(temp);
+    return result;
+}

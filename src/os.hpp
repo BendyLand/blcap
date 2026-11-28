@@ -1,9 +1,11 @@
 #pragma once
 
-#include <iostream>
-#include <vector>
-#include <string>
 #include <cstring>
+#include <filesystem>
+#include <iostream>
+#include <string>
+#include <utility>
+#include <vector>
 
 #if defined(_WIN32) || defined(_WIN64) || defined(__MINGW32__) || defined(__CYGWIN__)
     #define OS_WINDOWS
@@ -19,15 +21,18 @@
     #define OS_UNKNOWN
 #endif
 
-#if defined(OS_LINUX)
+#if defined(OS_MACOS) || defined(OS_LINUX) || defined(OS_UNIX) || defined(OS_FREEBSD)
     #include <sys/wait.h>
-    #include <string.h>
+    #include <unistd.h>
+    #define OS_UNIX_LIKE
 #endif
 
-#if defined(OS_MACOS) || defined(OS_LINUX) || defined(OS_UNIX) || defined(OS_FREEBSD)
-    #include <unistd.h>
-    #include <sys/wait.h>  // for waitpid
-    #define OS_UNIX_LIKE
+#if defined(OS_MACOS)
+    #include <mach-o/dyld.h>
+#endif
+
+#if defined(OS_FREEBSD)
+    #include <sys/sysctl.h>
 #endif
 
 #if defined(OS_WINDOWS)
@@ -35,32 +40,30 @@
     #include <Windows.h>
 #endif
 
-#ifndef OS_UNIX_LIKE_DEFINED
-    #if defined(OS_UNIX_LIKE)
-         #define OS_UNIX_LIKE_DEFINED 1
-    #else
-         #define OS_UNIX_LIKE_DEFINED 0
-    #endif
-#endif
-
-#ifndef OS_WINDOWS_DEFINED
-    #if defined(OS_WINDOWS)
-         #define OS_WINDOWS_DEFINED 1
-    #else
-         #define OS_WINDOWS_DEFINED 0
-    #endif
-#endif
-
 class OS
 {
 public:
     static std::string detect_os();
-    static std::pair<int, std::string> run_command(std::string& args);
+    static std::filesystem::path executable_path();
+    static std::filesystem::path find_in_path(const std::string& binary_name);
+    static bool is_executable(const std::filesystem::path& path);
+    static std::string get_env(const char* name);
+    static unsigned long current_pid();
+
+    // Executes an argument vector directly without invoking a shell.
+    static std::pair<int, std::string> run_process(const std::vector<std::string>& args);
+
+    // Legacy string overload preserved for compatibility.
+    static std::pair<int, std::string> run_command(const std::string& cmd);
+
 private:
-    static std::pair<int, std::string> run_command_unix(const std::vector<std::string>& args);
-    static std::pair<int, std::string> run_command_windows(const std::string& command);
+#if defined(OS_UNIX_LIKE)
+    static std::pair<int, std::string> run_process_unix(const std::vector<std::string>& args);
+#elif defined(OS_WINDOWS)
+    static std::pair<int, std::string> run_process_windows(const std::vector<std::string>& args);
+    static std::string quote_windows_arg(const std::string& arg);
+#endif
 };
 
-std::vector<std::string> split(std::string str, char delim);
-std::vector<std::string> split_preserve_quotes(std::string str, char delim);
-
+std::vector<std::string> split(const std::string& str, char delim);
+std::vector<std::string> split_preserve_quotes(const std::string& str, char delim);
