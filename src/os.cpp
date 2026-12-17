@@ -1,7 +1,13 @@
 #include "os.hpp"
 
+#include <cstdio>
 #include <cstdlib>
+#include <sys/stat.h>
 #include <system_error>
+
+#if defined(OS_WINDOWS)
+#include <io.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -22,6 +28,66 @@ std::string OS::detect_os()
 #endif
 }
 
+std::string OS::detect_arch()
+{
+#if defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64)
+    return "arm64";
+#elif defined(__x86_64__) || defined(__amd64__) || defined(_M_X64) || defined(_M_AMD64)
+    return "x86_64";
+#elif defined(__i386__) || defined(_M_IX86)
+    return "x86";
+#else
+    return "unknown";
+#endif
+}
+
+fs::path OS::data_dir()
+{
+    std::string env_home = get_env("BLCAP_HOME");
+    if (!env_home.empty()) {
+        return fs::path(env_home);
+    }
+#if defined(OS_WINDOWS)
+    std::string local_app = get_env("LOCALAPPDATA");
+    if (!local_app.empty()) {
+        return fs::path(local_app) / "blcap";
+    }
+    std::string app_data = get_env("APPDATA");
+    if (!app_data.empty()) {
+        return fs::path(app_data) / "blcap";
+    }
+    std::string profile = get_env("USERPROFILE");
+    if (!profile.empty()) {
+        return fs::path(profile) / ".local" / "share" / "blcap";
+    }
+#elif defined(OS_MACOS)
+    std::string xdg = get_env("XDG_DATA_HOME");
+    if (!xdg.empty()) {
+        return fs::path(xdg) / "blcap";
+    }
+    std::string home = get_env("HOME");
+    if (!home.empty()) {
+        std::error_code ec;
+        fs::path xdg_default = fs::path(home) / ".local" / "share" / "blcap";
+        if (fs::exists(xdg_default, ec)) {
+            return xdg_default;
+        }
+        return fs::path(home) / "Library" / "Application Support" / "blcap";
+    }
+#else
+    std::string xdg = get_env("XDG_DATA_HOME");
+    if (!xdg.empty()) {
+        return fs::path(xdg) / "blcap";
+    }
+    std::string home = get_env("HOME");
+    if (!home.empty()) {
+        return fs::path(home) / ".local" / "share" / "blcap";
+    }
+#endif
+    std::error_code ec;
+    return fs::temp_directory_path(ec) / "blcap";
+}
+
 std::string OS::get_env(const char* name)
 {
     const char* val = std::getenv(name);
@@ -34,6 +100,25 @@ unsigned long OS::current_pid()
     return static_cast<unsigned long>(GetCurrentProcessId());
 #else
     return static_cast<unsigned long>(getpid());
+#endif
+}
+
+bool OS::is_stdin_tty()
+{
+#if defined(OS_WINDOWS)
+    return _isatty(_fileno(stdin)) != 0;
+#else
+    return isatty(STDIN_FILENO) != 0;
+#endif
+}
+
+bool OS::make_executable(const fs::path& path)
+{
+#if defined(OS_UNIX_LIKE)
+    return chmod(path.c_str(), 0755) == 0;
+#else
+    std::error_code ec;
+    return fs::exists(path, ec);
 #endif
 }
 
@@ -94,7 +179,6 @@ fs::path OS::find_in_path(const std::string& binary_name)
 {
     if (binary_name.empty()) return {};
 
-    // If binary_name already contains a path separator, check directly.
     fs::path direct(binary_name);
     if (direct.has_parent_path()) {
         if (is_executable(direct)) return direct;
@@ -185,6 +269,38 @@ std::pair<int, std::string> OS::run_process_unix(const std::vector<std::string>&
     }
     return {-1, output};
 }
+
+int OS::run_process_passthrough_unix(const std::vector<std::string>& args)
+{
+    if (args.empty()) {
+        return -1;
+    }
+
+    pid_t pid = fork();
+    if (pid == -1) {
+        return -1;
+    }
+
+    if (pid == 0) {
+        std::vector<char*> argv;
+        argv.reserve(args.size() + 1);
+        for (const std::string& a : args) {
+            argv.push_back(const_cast<char*>(a.c_str()));
+        }
+        argv.push_back(nullptr);
+
+        execvp(argv[0], argv.data());
+        perror("execvp failed");
+        _exit(127);
+    }
+
+    int status = 0;
+    waitpid(pid, &status, 0);
+    if (WIFEXITED(status)) {
+        return WEXITSTATUS(status);
+    }
+    return -1;
+}
 #elif defined(OS_WINDOWS)
 std::string OS::quote_windows_arg(const std::string& arg)
 {
@@ -262,7 +378,6 @@ std::pair<int, std::string> OS::run_process_windows(const std::vector<std::strin
 
     CloseHandle(hWrite);
 
-    // Drain output pipe before waiting so child cannot block on a full pipe buffer.
     char buffer[4096];
     std::string output;
     DWORD bytesRead = 0;
@@ -283,6 +398,50 @@ std::pair<int, std::string> OS::run_process_windows(const std::vector<std::strin
 
     return {static_cast<int>(exitCode), output};
 }
+
+int OS::run_process_passthrough_windows(const std::vector<std::string>& args)
+{
+    if (args.empty()) {
+        return -1;
+    }
+
+    PROCESS_INFORMATION processInfo = {};
+    STARTUPINFOA startupInfo = {};
+    startupInfo.cb = sizeof(STARTUPINFOA);
+
+    std::string commandLine;
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (i > 0) commandLine += ' ';
+        commandLine += quote_windows_arg(args[i]);
+    }
+    std::vector<char> cmdBuf(commandLine.begin(), commandLine.end());
+    cmdBuf.push_back('\0');
+
+    if (!CreateProcessA(
+            NULL,
+            cmdBuf.data(),
+            NULL,
+            NULL,
+            TRUE,
+            0,
+            NULL,
+            NULL,
+            &startupInfo,
+            &processInfo))
+    {
+        return -1;
+    }
+
+    WaitForSingleObject(processInfo.hProcess, INFINITE);
+    DWORD exitCode = 0;
+    if (!GetExitCodeProcess(processInfo.hProcess, &exitCode)) {
+        exitCode = static_cast<DWORD>(-1);
+    }
+
+    CloseHandle(processInfo.hProcess);
+    CloseHandle(processInfo.hThread);
+    return static_cast<int>(exitCode);
+}
 #endif
 
 std::pair<int, std::string> OS::run_process(const std::vector<std::string>& args)
@@ -294,6 +453,18 @@ std::pair<int, std::string> OS::run_process(const std::vector<std::string>& args
 #else
     (void)args;
     return {-1, "Unsupported operating system"};
+#endif
+}
+
+int OS::run_process_passthrough(const std::vector<std::string>& args)
+{
+#if defined(OS_UNIX_LIKE)
+    return run_process_passthrough_unix(args);
+#elif defined(OS_WINDOWS)
+    return run_process_passthrough_windows(args);
+#else
+    (void)args;
+    return -1;
 #endif
 }
 

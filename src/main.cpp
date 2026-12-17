@@ -5,19 +5,21 @@
 #include "mystl.hpp"
 #include "os.hpp"
 #include "utils.hpp"
+#include "whisper.h"
 
 namespace fs = std::filesystem;
 
 static int run_check(const CliOptions& opts)
 {
-    std::cout << "Checking blcap environment (" << OS::detect_os() << ")...\n";
+    std::cout << "Checking blcap environment (" << OS::detect_os() << " " << OS::detect_arch() << ")...\n";
 
     ResolvedToolchain tools;
     std::string err_msg;
-    bool ok = verify_toolchain(opts, /*need_whisper=*/true, tools, err_msg);
+    bool ok = verify_toolchain(opts, /*need_model=*/true, tools, err_msg);
 
+    std::cout << "  whisper     : embedded whisper.cpp v" << whisper_version() << " (in-process CPU engine)\n";
+    std::cout << "  data dir    : " << OS::data_dir().string() << "\n";
     std::cout << "  ffmpeg      : " << (tools.ffmpeg_bin.empty() ? "MISSING" : tools.ffmpeg_bin.string()) << "\n";
-    std::cout << "  whisper-cli : " << (tools.whisper_bin.empty() ? "MISSING" : tools.whisper_bin.string()) << "\n";
     std::cout << "  model       : " << (tools.model_path.empty() ? "MISSING" : tools.model_path.string()) << "\n";
 
     if (!ok) {
@@ -25,19 +27,65 @@ static int run_check(const CliOptions& opts)
         return 1;
     }
 
-    std::cout << "\nAll dependencies found! blcap is ready to use.\n";
+    std::cout << "\nAll dependencies ready! blcap is ready to use.\n";
     return 0;
+}
+
+static bool maybe_provision_missing_dependencies(const CliOptions& opts, bool need_model, ResolvedToolchain& tools, std::string& toolchain_err)
+{
+    if (verify_toolchain(opts, need_model, tools, toolchain_err)) {
+        return true;
+    }
+
+    bool do_provision = opts.auto_setup;
+    if (!do_provision && OS::is_stdin_tty()) {
+        std::cerr << "Missing runtime assets:\n" << toolchain_err
+                  << "\nDownload missing dependencies into " << OS::data_dir().string() << " now? [Y/n]: ";
+        std::string reply;
+        if (std::getline(std::cin, reply)) {
+            std::string trimmed = my::string(reply).trim().to_lower().str();
+            if (trimmed.empty() || trimmed == "y" || trimmed == "yes") {
+                do_provision = true;
+            }
+        }
+    }
+
+    if (!do_provision) {
+        return false;
+    }
+
+    std::string setup_err;
+    if (tools.ffmpeg_bin.empty()) {
+        if (!ensure_ffmpeg_installed(false, tools.ffmpeg_bin, setup_err)) {
+            toolchain_err = "  - " + setup_err + "\n";
+            return false;
+        }
+    }
+    if (need_model && tools.model_path.empty()) {
+        std::string wanted_model = opts.model_spec.empty() ? "base" : opts.model_spec;
+        if (!ensure_model_downloaded(wanted_model, false, tools.model_path, setup_err)) {
+            toolchain_err = "  - " + setup_err + "\n";
+            return false;
+        }
+    }
+
+    return verify_toolchain(opts, need_model, tools, toolchain_err);
 }
 
 int run(const CliOptions& opts)
 {
-    if (opts.show_help) {
-        print_usage(std::cout);
-        return 0;
-    }
-
-    if (opts.check_only) {
-        return run_check(opts);
+    switch (opts.mode) {
+        case SubcommandMode::Help:
+            print_usage(std::cout);
+            return 0;
+        case SubcommandMode::Check:
+            return run_check(opts);
+        case SubcommandMode::Setup:
+            return run_setup_command(opts);
+        case SubcommandMode::Models:
+            return run_models_command(opts);
+        case SubcommandMode::Caption:
+            break;
     }
 
     std::error_code ec;
@@ -53,7 +101,7 @@ int run(const CliOptions& opts)
 
     ResolvedToolchain tools;
     std::string toolchain_err;
-    if (!verify_toolchain(opts, /*need_whisper=*/!opts.combine, tools, toolchain_err)) {
+    if (!maybe_provision_missing_dependencies(opts, /*need_model=*/!opts.combine, tools, toolchain_err)) {
         std::cerr << "Error: Missing required dependencies:\n" << toolchain_err;
         return 1;
     }
@@ -75,31 +123,33 @@ int run(const CliOptions& opts)
         }
     } else {
         fs::path temp_wav = workspace.dir / "audio.wav";
-        std::cout << "Extracting audio from '" << opts.video_path.string() << "'..." << std::endl;
+        std::cout << "Extracting 16 kHz audio from '" << opts.video_path.string() << "'..." << std::endl;
         auto extract_res = OS::run_process(build_extraction_args(tools.ffmpeg_bin, opts.video_path, temp_wav));
         if (extract_res.first != 0) {
             log_err_and_exit("There was a problem extracting audio from the video.", extract_res.second);
         }
 
-        fs::path srt_prefix = workspace.dir / "transcript";
-        std::cout << "Transcribing audio with Whisper (" << tools.model_path.filename().string() << ")..." << std::endl;
-        auto whisper_res = OS::run_process(
-            build_whisper_args(tools.whisper_bin, tools.model_path, temp_wav, srt_prefix)
-        );
-        if (whisper_res.first != 0) {
-            log_err_and_exit("There was a problem running Whisper.", whisper_res.second);
+        std::cout << "Transcribing audio with embedded Whisper (" << tools.model_path.filename().string() << ")..." << std::endl;
+        std::vector<TranscriptSegment> segments;
+        std::string whisper_err;
+        if (!transcribe_with_embedded_whisper(
+                tools.model_path,
+                temp_wav,
+                opts.language,
+                opts.translate,
+                opts.threads,
+                segments,
+                whisper_err))
+        {
+            log_err_and_exit("There was a problem running embedded Whisper transcription.", whisper_err);
         }
 
-        std::string raw_lines = get_transcription(whisper_res.second);
-        if (!raw_lines.empty()) {
-            std::cout << "\nTranscription:\n" << raw_lines << "\n" << std::endl;
+        std::string display = segments_to_display(segments);
+        if (!display.empty()) {
+            std::cout << "\nTranscription:\n" << display << "\n" << std::endl;
         }
 
-        // Fallback in case a custom whisper binary did not emit <prefix>.srt via -osrt
-        if (!fs::exists(staged_srt, ec)) {
-            std::string converted = transcription_to_srt(raw_lines);
-            write_file(staged_srt, converted);
-        }
+        write_file(staged_srt, segments_to_srt(segments));
     }
 
     if (opts.srt_only) {

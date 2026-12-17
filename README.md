@@ -1,86 +1,69 @@
 # Bland Caption Tool (`blcap`)
 
-A fast CLI tool that automatically transcribes video audio with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and embeds or burns captions using FFmpeg.
+A fast, standalone CLI tool that transcribes video audio in-process using embedded [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (`ggml` CPU SIMD engine) and embeds or burns captions using FFmpeg.
 
-## Quick Setup (One-Time)
+No external `whisper-cli` executable, `cmake`, or C++ compiler is needed at runtime—`blcap` includes Whisper directly inside its binary and provides built-in `blcap setup` and `blcap models` commands to fetch Whisper GGML models and (when not already on `PATH`) a standalone static `ffmpeg` binary into your user data directory (`~/.local/share/blcap`, `~/Library/Application Support/blcap`, or `%LOCALAPPDATA%\blcap`) without root privileges.
 
-Clone the repository and run the setup script. Passing `--install-deps` will automatically install system packages (`ffmpeg`, `cmake`, compiler toolchain) via `apt`, `dnf`, `pacman`, or Homebrew before building `whisper.cpp`, downloading the default `base` Whisper model, compiling `blcap`, and linking it into `~/.local/bin`:
+## Quick Start
 
-```bash
-git clone https://github.com/BendyLand/blcap.git
-cd blcap
-./setup.sh --install-deps
-```
-
-Ensure `~/.local/bin` is on your `PATH` (if it isn't already):
+Build and install `blcap` (or use it directly via `blandtools blcap`), then run the built-in setup command once:
 
 ```bash
-export PATH="$HOME/.local/bin:$PATH"
-```
+# Build standalone blcap (compiles vendored whisper.cpp + ggml directly into ./build/blcap)
+make
+make install
 
-Verify everything is ready at any time with:
+# Provision a Whisper model (default: base) and standalone FFmpeg if not already on PATH
+blcap setup
 
-```bash
+# Verify environment status at any time
 blcap --check
 ```
 
+*(If you run `blcap <video.mp4>` on a fresh machine before running `blcap setup`, `blcap` will prompt to download any missing model/FFmpeg automatically—or do so non-interactively with `--auto-setup`.)*
+
 ---
 
-## Manual Setup Commands (Step-by-Step)
-
-If you prefer running each setup step explicitly instead of `./setup.sh --install-deps`:
-
-### 1. Install System Dependencies (`ffmpeg`, `cmake`, C++20 compiler)
+## Managing Whisper Models (`blcap models`)
 
 ```bash
-# Ubuntu / Debian / Pop!_OS
-sudo apt-get update && sudo apt-get install -y build-essential cmake git curl ffmpeg
+# List available and installed Whisper GGML models (including compact quantized q5_1 variants)
+blcap models list
 
-# Arch Linux
-sudo pacman -S --needed base-devel cmake git curl ffmpeg
+# Download additional models (e.g. tiny.en-q5_1 [31 MB], base.en-q5_1 [57 MB], small.en-q5_1 [181 MB], large-v3-turbo)
+blcap models download base.en-q5_1
 
-# Fedora
-sudo dnf install -y gcc-c++ make cmake git curl ffmpeg
-
-# macOS (Homebrew)
-brew install cmake git curl ffmpeg
-```
-
-### 2. Build `whisper.cpp`, Download a Model, and Build `blcap`
-
-```bash
-# Clone & build whisper.cpp, download the 'base' model, and compile blcap:
-make setup
-
-# (Optional) Symlink blcap into ~/.local/bin (or pass PREFIX=/usr/local with sudo):
-make install
-
-# (Optional) Download additional models (tiny, base.en, small, medium, large-v3-turbo):
-./download-ggml-model.sh small.en
+# Remove an installed model or print the model storage directory
+blcap models remove tiny.en-q5_1
+blcap models path
 ```
 
 ---
 
 ## Usage
 
-`blcap` automatically locates `ffmpeg`, `whisper-cli`, and your downloaded models regardless of your current working directory—no manual path configuration or helper text files needed.
-
 ```bash
 blcap <video_file> [options]
+blcap setup [--model <name>] [--force] [--no-ffmpeg] [--no-model]
+blcap models [list | download <name> | remove <name> | path]
+blcap --check
 ```
 
 ### Options
 
 | Option | Description |
 | --- | --- |
-| *(default)* | Transcribes audio and embeds toggleable soft subtitles into `<video>_w_captions.mp4`. |
+| *(default)* | Transcribes audio in-process with embedded Whisper and embeds toggleable soft subtitles into `<video>_w_captions.mp4`. |
 | `--burn`, `-b` | Burns permanent captions directly into the video frames (uses VideoToolbox hardware acceleration on macOS with automatic software fallback). |
 | `--srt-only` | Writes the generated subtitle file to `transcript.srt` (or the path given by `-o`) without encoding a new video. |
 | `--combine <srt>`, `-c <srt>` | Skips Whisper transcription and applies an existing `.srt` file (great for manually editing `transcript.srt` first). |
 | `-o <path>`, `--output <path>` | Custom output path for the captioned video or `.srt` file. |
-| `-m <model>`, `--model <model>` | Select a specific Whisper model name (e.g. `tiny`, `base.en`, `small`) or path to a `.bin` file. |
-| `--whisper-bin <path>` | Override the path to the `whisper-cli` binary. |
-| `--check` | Verify that `ffmpeg`, `whisper-cli`, and a Whisper model are all installed and detected. |
+| `-m <model>`, `--model <model>` | Select a specific Whisper model name (e.g. `tiny.en-q5_1`, `base.en`, `small`) or path to a `.bin` file. |
+| `-l <lang>`, `--language <lang>` | Spoken language code (default: `en`) or `auto` for automatic language detection. |
+| `--translate` | Translate non-English speech to English subtitles (with multilingual models). |
+| `-t <N>`, `--threads <N>` | Number of CPU threads for Whisper inference (default: auto). |
+| `--auto-setup`, `-y` | Automatically download missing FFmpeg or model files without prompting. |
+| `--check` | Inspect embedded Whisper version, data directory, FFmpeg path, and installed model status. |
 | `-h`, `--help` | Show usage help and examples. |
 
 ---
@@ -88,6 +71,9 @@ blcap <video_file> [options]
 ## Examples
 
 ```bash
+# 0. One-time user-local provisioning (no sudo required):
+blcap setup --model base.en-q5_1
+
 # 1. Embed soft (toggleable) captions:
 blcap example.mp4
 # -> Outputs: example_w_captions.mp4
@@ -103,5 +89,5 @@ blcap example.mp4 --combine transcript.srt --burn
 # -> Outputs: example_w_captions.mp4 (and preserves your transcript.srt!)
 
 # 4. Use a specific model and custom output path:
-blcap ~/Videos/lecture.mp4 --model small.en -o ~/Videos/lecture_captioned.mp4
+blcap ~/Videos/lecture.mp4 --model small.en-q5_1 -o ~/Videos/lecture_captioned.mp4
 ```
